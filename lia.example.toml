@@ -19,7 +19,8 @@ provider = "openai"
 
 # The model id to request. Leave it out and the provider's own default is
 # used, which is the one that makes sense for it. For llama.cpp there is
-# nothing to name: the server answers with whatever it was started with.
+# nothing to name: lia asks the server which model it runs and uses the
+# one it reports. A server with several models needs one named.
 model = "gpt-4o-mini"
 
 # Override the provider's API root. Leave unset for the default.
@@ -31,7 +32,9 @@ model = "gpt-4o-mini"
 # is understood too, so "https://ollama.com/v1" works as well.
 #
 # llama.cpp is at http://localhost:8080/v1 by default; the "/v1" people
-# type by habit is fine either way.
+# type by habit is fine either way. A wrapper in front of it has its own
+# address — Homedroid, for instance, serves its local model on port 8090:
+# base_url = "http://<phone-ip>:8090/v1"
 
 # Other models to try when the one above cannot answer. They are asked in
 # order, and only when the one before could not: a rate limit, a network

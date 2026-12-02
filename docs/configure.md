@@ -74,6 +74,12 @@ ground. Point `base_url` at whichever you use:
 For Anthropic, use `provider = "anthropic"` — the Messages API differs enough
 from the OpenAI shape that it gets its own adapter. For Ollama, see below.
 
+When `base_url` names an endpoint of your own and the model it is asked for
+is refused, Lia asks the server which model it carries. If the server names
+exactly one, the request is tried with that id. A local server that invents
+its own id — LM Studio, vLLM, Homedroid — then works without copying the id
+by hand. A server with several models still needs the right one named.
+
 ### Ollama
 
 Ollama runs models on your own machine, and offers the same models in the
@@ -141,8 +147,19 @@ provider = "llama.cpp"
 The server is found at `http://localhost:8080/v1`, and needs no key
 (unless it was started with `--api-key`; then set `LLAMA_CPP_API_KEY`).
 Nothing is named after a model: the server runs whichever one it was
-started with, and `lia models` lists it. A server elsewhere is named with
-`base_url`.
+started with, so Lia asks it (`GET /v1/models`) and uses the one model it
+reports. A server that offers several models needs one named; `lia models`
+lists the ids. A server elsewhere is named with `base_url`.
+
+This also covers a wrapper that puts its own OpenAI-compatible API in
+front of `llama.cpp`, such as Homedroid. Point `base_url` at the address
+Homedroid shows (its local model is on port 8090, under `/v1`), set
+`LLAMA_CPP_API_KEY` to the key from its AI page, and leave `model` out.
+
+```toml
+provider = "llama.cpp"
+base_url = "http://192.168.1.20:8090/v1"
+```
 
 ### When a model cannot answer
 

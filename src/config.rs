@@ -901,7 +901,10 @@ impl Config {
                 let mut provider =
                     OpenAiCompatProvider::new(key, model).with_max_tokens(self.max_output_tokens);
                 if let Some(base_url) = base_url {
-                    provider = provider.with_base_url(base_url);
+                    // A custom endpoint is often a local server carrying one
+                    // model. If the configured name is refused, let the
+                    // server say what it calls that model.
+                    provider = provider.with_base_url(base_url).with_model_discovery();
                 }
                 Arc::new(provider)
             }
@@ -928,8 +931,12 @@ impl Config {
                 // A llama.cpp server usually runs keyless; one started with
                 // `--api-key` is served the stored key as a bearer token.
                 let key = self.key_for(kind, key_variable);
-                let mut provider =
-                    OpenAiCompatProvider::new(key, model).with_max_tokens(self.max_output_tokens);
+                let mut provider = OpenAiCompatProvider::new(key, model)
+                    .with_max_tokens(self.max_output_tokens)
+                    // The server runs one model; ask it which one rather
+                    // than guessing a file name. Wrappers such as Homedroid
+                    // require the name even when there is only one.
+                    .with_model_discovery();
                 provider = provider.with_base_url(
                     base_url.unwrap_or(crate::provider::openai_compat::LLAMA_CPP_BASE_URL),
                 );

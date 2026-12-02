@@ -714,6 +714,12 @@ impl Agent {
                 "the request exceeded the model's context window. {}",
                 truncate(body, 200)
             ),
+            ProviderError::ModelNotFound(body) if self.provider.model().is_empty() => {
+                format!(
+                    "the provider could not find the model it was asked for. {}",
+                    truncate(body, 200)
+                )
+            }
             ProviderError::ModelNotFound(body) => format!(
                 "the model '{}' is not available. {}",
                 self.provider.model(),

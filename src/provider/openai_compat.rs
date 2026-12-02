@@ -25,6 +25,17 @@ use super::{EventStream, Provider, ProviderError, Result};
 /// under `/v1`.
 pub const LLAMA_CPP_BASE_URL: &str = "http://localhost:8080/v1";
 
+/// What the server said when asked which model it runs.
+#[derive(Debug, Default)]
+enum Discovered {
+    /// It has not been asked yet.
+    #[default]
+    Unknown,
+    /// It was asked; the value is the one model it named, or `None` when
+    /// there was no single model to choose.
+    Settled(Option<String>),
+}
+
 /// A server that speaks the OpenAI Chat Completions API.
 pub struct OpenAiCompatProvider {
     client: reqwest::Client,
@@ -34,6 +45,10 @@ pub struct OpenAiCompatProvider {
     max_tokens: usize,
     /// Extra headers, e.g. `api-key` for Azure.
     extra_headers: Vec<(String, String)>,
+    /// Whether to ask the server which model it runs when none is named.
+    discover_model: bool,
+    /// What the server said, once it has been asked.
+    discovered: std::sync::Mutex<Discovered>,
 }
 
 impl OpenAiCompatProvider {
@@ -46,6 +61,8 @@ impl OpenAiCompatProvider {
             model,
             max_tokens: 4096,
             extra_headers: Vec::new(),
+            discover_model: false,
+            discovered: std::sync::Mutex::new(Discovered::Unknown),
         }
     }
 
@@ -65,6 +82,92 @@ impl OpenAiCompatProvider {
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.extra_headers.push((name.into(), value.into()));
         self
+    }
+
+    /// Ask the server which model it runs when the request does not name one.
+    ///
+    /// A local server usually carries a single model. `llama-server` will
+    /// pick it when the request leaves the name out, but wrappers in front
+    /// of it — Homedroid, for one — insist on a name and report the one to
+    /// use at `/models`. Asking first makes both kinds work.
+    pub fn with_model_discovery(mut self) -> Self {
+        self.discover_model = true;
+        self
+    }
+
+    /// The model to put in a request body, if any.
+    ///
+    /// A name from the request wins, then the one the provider was built
+    /// with. When neither is set and discovery is on, the server's own
+    /// answer is used: it has one model, so there is nothing to choose.
+    async fn model_to_send(&self, request: &CompletionRequest) -> Option<String> {
+        let named = if !request.model.is_empty() {
+            Some(request.model.clone())
+        } else if !self.model.is_empty() {
+            Some(self.model.clone())
+        } else {
+            None
+        };
+        if named.is_some() || !self.discover_model {
+            return named;
+        }
+        self.discovered_model(false).await
+    }
+
+    /// The model the server serves, when it serves exactly one.
+    ///
+    /// The answer is remembered. `refresh` asks again, which a server that
+    /// just refused a name is owed: the name it wants may have changed.
+    async fn discovered_model(&self, refresh: bool) -> Option<String> {
+        if !refresh {
+            let settled = self.discovered.lock().unwrap();
+            if let Discovered::Settled(model) = &*settled {
+                return model.clone();
+            }
+        }
+
+        match self.list_models().await {
+            Ok(models) if models.len() == 1 => {
+                let model = models.into_iter().next().map(|m| m.id);
+                *self.discovered.lock().unwrap() = Discovered::Settled(model.clone());
+                model
+            }
+            Ok(_) => {
+                // A choice is the user's to make; do not guess one.
+                *self.discovered.lock().unwrap() = Discovered::Settled(None);
+                None
+            }
+            // A failed lookup is not an answer. Leave whatever was known.
+            Err(_) => None,
+        }
+    }
+
+    /// Send a chat request, naming the server's model when the one asked
+    /// for is not known to it.
+    ///
+    /// A server that refuses an unknown name is asked what it calls its
+    /// model, and the request is tried once more with that name. Only a
+    /// server with a single model leaves nothing to choose, so only then
+    /// is the name replaced.
+    async fn post_chat(
+        &self,
+        request: &CompletionRequest,
+        stream: bool,
+    ) -> Result<reqwest::Response> {
+        let model = self.model_to_send(request).await;
+        let body = self.body(request, stream, model.as_deref());
+        match self.post(&body).await {
+            Err(ProviderError::ModelNotFound(detail)) if self.discover_model => {
+                match self.discovered_model(true).await {
+                    Some(found) if Some(found.as_str()) != model.as_deref() => {
+                        let body = self.body(request, stream, Some(&found));
+                        self.post(&body).await
+                    }
+                    _ => Err(ProviderError::ModelNotFound(detail)),
+                }
+            }
+            other => other,
+        }
     }
 
     fn headers(&self) -> Result<HeaderMap> {
@@ -88,7 +191,7 @@ impl OpenAiCompatProvider {
         Ok(headers)
     }
 
-    fn body(&self, request: &CompletionRequest, stream: bool) -> Value {
+    fn body(&self, request: &CompletionRequest, stream: bool, model: Option<&str>) -> Value {
         let mut messages = Vec::new();
 
         // OpenAI takes the system prompt as a leading system message.
@@ -105,12 +208,7 @@ impl OpenAiCompatProvider {
         });
         // An unnamed model leaves the choice to the server, which is what
         // a llama.cpp server that was started with one model wants.
-        let model = if request.model.is_empty() {
-            self.model.as_str()
-        } else {
-            request.model.as_str()
-        };
-        if !model.is_empty() {
+        if let Some(model) = model.filter(|model| !model.is_empty()) {
             body["model"] = json!(model);
         }
 
@@ -334,8 +432,7 @@ impl Provider for OpenAiCompatProvider {
     }
 
     async fn complete(&self, request: &CompletionRequest) -> Result<CompletionResponse> {
-        let body = self.body(request, false);
-        let response = self.post(&body).await?;
+        let response = self.post_chat(request, false).await?;
         let raw: Value = response
             .json()
             .await
@@ -366,8 +463,7 @@ impl Provider for OpenAiCompatProvider {
     }
 
     async fn stream(&self, request: &CompletionRequest) -> Result<EventStream> {
-        let body = self.body(request, true);
-        let response = self.post(&body).await?;
+        let response = self.post_chat(request, true).await?;
 
         let mut buffer = String::new();
         // Tool calls stream as indexed deltas; we accumulate each index.
