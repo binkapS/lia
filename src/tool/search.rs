@@ -12,6 +12,8 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
+use reqwest::Url;
+use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, RETRY_AFTER, USER_AGENT};
 use serde_json::{Value, json};
 
 use super::{Result, Tool, ToolError, ToolOutput};
@@ -35,6 +37,8 @@ pub struct WebSearchTool {
     /// How many results to return.
     count: usize,
     user_agent: String,
+    max_bytes: usize,
+    timeout: Duration,
 }
 
 /// Where the results come from.
@@ -52,19 +56,26 @@ pub enum Engine {
     },
 }
 
+const DEFAULT_HTML_ENDPOINT: &str = "https://html.duckduckgo.com/html/";
+const DEFAULT_USER_AGENT: &str = "lia/0.1 (https://github.com/binkapS/lia)";
+
 impl WebSearchTool {
     /// A tool that asks the default engine.
     pub fn new() -> WebSearchTool {
+        let timeout = Duration::from_secs(30);
         WebSearchTool {
             client: reqwest::Client::builder()
-                .timeout(Duration::from_secs(30))
+                .timeout(timeout)
+                .redirect(reqwest::redirect::Policy::limited(5))
                 .build()
                 .unwrap_or_default(),
             engine: Engine::Html {
-                endpoint: "https://html.duckduckgo.com/html/".to_string(),
+                endpoint: DEFAULT_HTML_ENDPOINT.to_string(),
             },
             count: 5,
-            user_agent: "lia/0.1 (+https://github.com/…)".to_string(),
+            user_agent: DEFAULT_USER_AGENT.to_string(),
+            max_bytes: 500_000,
+            timeout,
         }
     }
 
@@ -87,6 +98,32 @@ impl WebSearchTool {
     /// How many results to return.
     pub fn with_count(mut self, count: usize) -> WebSearchTool {
         self.count = count.clamp(1, 20);
+        self
+    }
+
+    /// The User-Agent header sent with requests.
+    pub fn with_user_agent(mut self, user_agent: impl Into<String>) -> WebSearchTool {
+        let user_agent = user_agent.into();
+        if !user_agent.trim().is_empty() {
+            self.user_agent = user_agent;
+        }
+        self
+    }
+
+    /// The request timeout.
+    pub fn with_timeout(mut self, timeout: Duration) -> WebSearchTool {
+        self.timeout = timeout;
+        self.client = reqwest::Client::builder()
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .build()
+            .unwrap_or_else(|_| self.client.clone());
+        self
+    }
+
+    /// The maximum response body size to read.
+    pub fn with_max_bytes(mut self, max_bytes: usize) -> WebSearchTool {
+        self.max_bytes = max_bytes.clamp(16 * 1024, 5_000_000);
         self
     }
 
@@ -154,16 +191,54 @@ impl Tool for WebSearchTool {
             .map(|n| n.clamp(1, 20) as usize)
             .unwrap_or(self.count);
 
-        let results = match &self.engine {
+        let (results, endpoint, kind) = match &self.engine {
             Engine::Json { endpoint } => {
-                let url = format!("{endpoint}?q={}&format=json", encode(query));
-                let body = self.get(&url).await?;
-                parse_json_results(&body)
+                let url = build_search_url(endpoint, query, true)?;
+                let body = self.get(&url, "application/json").await?;
+                if let Some(reason) = blocked_html_reason(&body) {
+                    return Err(ToolError::Failed(
+                        self.name().into(),
+                        format!(
+                            "{reason}. The configured JSON search endpoint returned a block page. \
+                             Check [search].endpoint / [search].engine."
+                        ),
+                    ));
+                }
+                let results = parse_json_results(&body).map_err(|reason| {
+                    ToolError::Failed(
+                        self.name().into(),
+                        format!(
+                            "search endpoint returned JSON that could not be read ({reason}). \
+                             Check [search].endpoint; it should be a SearXNG-style JSON endpoint."
+                        ),
+                    )
+                })?;
+                (results, endpoint.clone(), "json")
             }
             Engine::Html { endpoint } => {
-                let url = format!("{endpoint}?q={}", encode(query));
-                let body = self.get(&url).await?;
-                parse_html_results(&body)
+                let url = build_search_url(endpoint, query, false)?;
+                let body = self.get(&url, "text/html").await?;
+                if let Some(reason) = blocked_html_reason(&body) {
+                    return Err(ToolError::Failed(
+                        self.name().into(),
+                        format!(
+                            "{reason}. Configure [search].endpoint to your own SearXNG JSON \
+                             endpoint (for example http://127.0.0.1:8888/search) and set \
+                             [search].engine = \"json\"."
+                        ),
+                    ));
+                }
+                let results = parse_html_results(&body);
+                if results.is_empty() && looks_like_html_shell(&body) {
+                    return Err(ToolError::Failed(
+                        self.name().into(),
+                        "search page did not contain readable results. The engine may have \
+                         changed its page format or blocked the request. Configure \
+                         [search].endpoint to a SearXNG JSON endpoint."
+                            .into(),
+                    ));
+                }
+                (results, endpoint.clone(), "html")
             }
         };
 
@@ -174,17 +249,34 @@ impl Tool for WebSearchTool {
                         "query": query,
                         "results": 0,
                         "source": "network",
+                        "engine": kind,
+                        "endpoint": endpoint,
                     })),
             );
         }
 
-        let shown: Vec<&SearchResult> = results.iter().take(count).collect();
+        let shown: Vec<&SearchResult> = results
+            .iter()
+            .filter(|result| is_http_url(&result.url))
+            .take(count)
+            .collect();
+        if shown.is_empty() {
+            return Err(ToolError::Failed(
+                self.name().into(),
+                "search results were returned, but none had a usable http(s) URL.".into(),
+            ));
+        }
+
         let mut text = format!("{} results for \"{query}\":\n", shown.len());
         for (index, result) in shown.iter().enumerate() {
             text.push_str(&format!(
                 "\n{}. {}\n   {}\n",
                 index + 1,
-                result.title,
+                if result.title.is_empty() {
+                    "(untitled)".to_string()
+                } else {
+                    result.title.clone()
+                },
                 result.url
             ));
             if !result.snippet.is_empty() {
@@ -198,45 +290,88 @@ impl Tool for WebSearchTool {
             // The agent uses this to know that something in this turn came
             // from outside the machine, and cannot be taken at face value.
             "source": "network",
+            "engine": kind,
+            "endpoint": endpoint,
         })))
     }
 }
 
 impl WebSearchTool {
     /// Ask the engine for a page.
-    async fn get(&self, url: &str) -> Result<String> {
+    async fn get(&self, url: &Url, accept: &str) -> Result<String> {
         let mut last = None;
         for attempt in 0..3 {
             if attempt > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(200 * attempt as u64)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(250 * attempt as u64)).await;
             }
             let resp = self
                 .client
-                .get(url)
-                .header(reqwest::header::USER_AGENT, &self.user_agent)
+                .get(url.clone())
+                .header(USER_AGENT, &self.user_agent)
+                .header(ACCEPT, accept)
+                .header(ACCEPT_LANGUAGE, "en-US,en;q=0.9")
                 .send()
                 .await;
             match resp {
                 Ok(response) => {
                     let status = response.status();
-                    if !status.is_success() {
-                        last = Some(ToolError::Failed(
-                            self.name().into(),
-                            format!("HTTP {}", status.as_u16()),
-                        ));
-                        continue;
-                    }
-                    match response.text().await {
-                        Ok(t) => return Ok(t),
-                        Err(e) => {
-                            last = Some(ToolError::Failed(self.name().into(), e.to_string()));
+                    if status.as_u16() != 200 {
+                        let retry_after = retry_after_delay(response.headers());
+                        let body = read_limited_body(response, self.max_bytes)
+                            .await
+                            .unwrap_or_default();
+                        if let Some(reason) = blocked_html_reason(&body) {
+                            return Err(ToolError::Failed(
+                                self.name().into(),
+                                format!(
+                                    "{reason} (HTTP {}). Configure [search].endpoint to your own \
+                                     SearXNG JSON endpoint (for example \
+                                     http://127.0.0.1:8888/search) and set [search].engine = \"json\".",
+                                    status.as_u16()
+                                ),
+                            ));
+                        }
+                        let detail = short_body_detail(&body);
+                        let message = format!(
+                            "search request failed with HTTP {}{}",
+                            status.as_u16(),
+                            if detail.is_empty() {
+                                String::new()
+                            } else {
+                                format!(": {detail}")
+                            }
+                        );
+                        let retryable =
+                            matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504);
+                        last = Some(ToolError::Failed(self.name().into(), message));
+                        if retryable && attempt + 1 < 3 {
+                            if let Some(delay) = retry_after {
+                                tokio::time::sleep(delay).await;
+                            }
                             continue;
+                        }
+                        return Err(last.unwrap());
+                    }
+
+                    match read_limited_body(response, self.max_bytes).await {
+                        Ok(text) => return Ok(text),
+                        Err(e) => {
+                            let retryable = e.to_string().contains("timed out");
+                            last = Some(ToolError::Failed(self.name().into(), e.to_string()));
+                            if retryable && attempt + 1 < 3 {
+                                continue;
+                            }
+                            return Err(last.unwrap());
                         }
                     }
                 }
                 Err(e) => {
+                    let retryable = e.is_timeout() || e.is_connect() || e.is_request();
                     last = Some(ToolError::Failed(self.name().into(), e.to_string()));
-                    continue;
+                    if retryable && attempt + 1 < 3 {
+                        continue;
+                    }
+                    return Err(last.unwrap());
                 }
             }
         }
@@ -244,19 +379,136 @@ impl WebSearchTool {
     }
 }
 
+fn build_search_url(endpoint: &str, query: &str, json_format: bool) -> Result<Url> {
+    let mut url = Url::parse(endpoint).map_err(|e| {
+        ToolError::Failed(
+            "web_search".into(),
+            format!("invalid search endpoint '{endpoint}': {e}"),
+        )
+    })?;
+    match url.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(ToolError::Failed(
+                "web_search".into(),
+                format!("unsupported search endpoint scheme '{other}'; use http or https"),
+            ));
+        }
+    }
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("q", query);
+        if json_format {
+            pairs.append_pair("format", "json");
+        }
+    }
+    Ok(url)
+}
+
+fn is_http_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+fn blocked_html_reason(body: &str) -> Option<&'static str> {
+    let lower = body.to_ascii_lowercase();
+    let challenge = lower.contains("anomaly.js")
+        || lower.contains("challenge-form")
+        || lower.contains("select all squares containing a duck")
+        || lower.contains("unfortunately, bots use duckduckgo too")
+        || lower.contains("confirm this search was made by a human")
+        || lower.contains("g-recaptcha")
+        || lower.contains("cf-challenge");
+    if challenge {
+        return Some("search engine returned a bot challenge/block page");
+    }
+    None
+}
+
+fn looks_like_html_shell(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    lower.contains("<html") || lower.contains("<!doctype") || lower.contains("<form")
+}
+
+async fn read_limited_body(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> std::result::Result<String, String> {
+    if let Some(len) = response.content_length() {
+        if len as usize > max_bytes {
+            return Err(format!(
+                "search response was too large ({} bytes, limit {max_bytes} bytes)",
+                len
+            ));
+        }
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| format!("could not read search response: {e}"))?;
+    if bytes.len() > max_bytes {
+        return Err(format!(
+            "search response was too large ({} bytes, limit {max_bytes} bytes)",
+            bytes.len()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn retry_after_delay(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let value = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds.min(10)));
+    }
+    // HTTP-date form is ignored for simplicity; bounded default retry is enough.
+    None
+}
+
+fn short_body_detail(body: &str) -> String {
+    let text = strip_tags_briefly(body);
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed.chars().take(160).collect()
+}
+
+fn strip_tags_briefly(text: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for ch in text.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+        if out.len() > 400 {
+            break;
+        }
+    }
+    out
+}
+
 /// Read the results of a search engine that answers with JSON.
-fn parse_json_results(body: &str) -> Vec<SearchResult> {
-    let Ok(value) = serde_json::from_str::<Value>(body) else {
-        return Vec::new();
-    };
+fn parse_json_results(body: &str) -> std::result::Result<Vec<SearchResult>, String> {
+    let value: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
     let results = value
         .get("results")
         .and_then(Value::as_array)
         .or_else(|| value.get("RelatedTopics").and_then(Value::as_array))
-        .cloned()
-        .unwrap_or_default();
+        .cloned();
 
-    results
+    let Some(results) = results else {
+        // Common SearXNG shape is {"results":[...]}; other shapes may be valid but unknown.
+        if value.get("error").is_some() || value.get("message").is_some() {
+            let msg = value
+                .get("error")
+                .or_else(|| value.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("search endpoint returned an error");
+            return Err(msg.to_string());
+        }
+        return Err("missing 'results' array".to_string());
+    };
+
+    Ok(results
         .iter()
         .filter_map(|entry| {
             let title = entry
@@ -286,7 +538,7 @@ fn parse_json_results(body: &str) -> Vec<SearchResult> {
                 snippet,
             })
         })
-        .collect()
+        .collect())
 }
 
 /// Read the results out of a page of HTML.
@@ -484,21 +736,6 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-/// Encode a query for a URL.
-fn encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.as_bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(*byte as char)
-            }
-            b' ' => out.push_str("%20"),
-            other => out.push_str(&format!("%{other:02X}")),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,10 +781,39 @@ mod tests {
             {"title":"One","url":"https://example.com","content":"About one."},
             {"title":"Two","url":"https://example.org","content":"About two."}
         ]}"#;
-        let results = parse_json_results(body);
+        let results = parse_json_results(body).expect("json parses");
         assert_eq!(results.len(), 2);
         assert_eq!(results[1].title, "Two");
         assert_eq!(results[1].snippet, "About two.");
+    }
+
+    #[test]
+    fn a_json_error_is_reported() {
+        let err = parse_json_results(r#"{"error":"bad key"}"#).unwrap_err();
+        assert!(err.contains("bad key"));
+    }
+
+    #[test]
+    fn malformed_json_is_reported() {
+        let err = parse_json_results("not json").unwrap_err();
+        assert!(!err.is_empty());
+    }
+
+    #[test]
+    fn a_bot_challenge_page_is_detected() {
+        let page = "<html><form id=\"challenge-form\"></form><script src=\"/anomaly.js\"></script>Select all squares containing a duck</html>";
+        assert!(blocked_html_reason(page).is_some());
+    }
+
+    #[test]
+    fn search_urls_keep_existing_query_params() {
+        let url = build_search_url("http://127.0.0.1:8888/search?lang=en", "rust & cargo", true)
+            .expect("url");
+        assert_eq!(url.path(), "/search");
+        let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        assert!(pairs.contains(&("lang".to_string(), "en".to_string())));
+        assert!(pairs.contains(&("q".to_string(), "rust & cargo".to_string())));
+        assert!(pairs.contains(&("format".to_string(), "json".to_string())));
     }
 
     #[test]
@@ -558,10 +824,5 @@ mod tests {
         assert_eq!(decode_entities("&quot;quoted&quot;"), "\"quoted\"");
         // An ampersand in prose is left alone.
         assert_eq!(decode_entities("salt & pepper"), "salt & pepper");
-    }
-
-    #[test]
-    fn a_query_is_encoded_for_a_url() {
-        assert_eq!(encode("rust & things"), "rust%20%26%20things");
     }
 }

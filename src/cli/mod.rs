@@ -1366,7 +1366,10 @@ pub fn mcp_servers(config: &Config) -> HashMap<String, McpServerConfig> {
                 }
             }
             Err(e) => {
-                tracing::warn!("could not import MCP configuration {}: {e:#}", path.display());
+                tracing::warn!(
+                    "could not import MCP configuration {}: {e:#}",
+                    path.display()
+                );
             }
         }
     }
@@ -1541,9 +1544,42 @@ fn todo_tool(config: &Config) -> TodoTool {
 /// so the searches can be kept to one's own machine.
 fn web_search_tool(config: &Config) -> WebSearchTool {
     let mut tool = WebSearchTool::new().with_count(config.search.count);
-    if let Some(endpoint) = &config.search.endpoint {
-        tool = tool.with_json_endpoint(endpoint);
+    let engine = config
+        .search
+        .engine
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    match (engine.as_deref(), config.search.endpoint.as_deref()) {
+        (Some("json"), Some(endpoint)) => {
+            tool = tool.with_json_endpoint(endpoint);
+        }
+        (Some("html"), Some(endpoint)) => {
+            tool = tool.with_html_endpoint(endpoint);
+        }
+        (Some("html"), None) => {}
+        (Some("json"), None) => {
+            // No endpoint given; keep default engine but this is likely a misconfig.
+            // Leave default and let runtime behavior be clear.
+        }
+        (None, Some(endpoint)) => {
+            // Backward compat: configured endpoint means JSON/SearXNG.
+            tool = tool.with_json_endpoint(endpoint);
+        }
+        (None, None) => {}
+        (Some(other), _) => {
+            tracing::warn!("unknown search.engine '{other}', using default html engine");
+        }
     }
+    if let Some(ua) = &config.search.user_agent {
+        tool = tool.with_user_agent(ua.clone());
+    }
+    tool = tool
+        .with_timeout(std::time::Duration::from_secs(
+            config.search.timeout_seconds.max(1),
+        ))
+        .with_max_bytes(config.search.max_bytes);
     tool
 }
 

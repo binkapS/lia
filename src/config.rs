@@ -344,7 +344,7 @@ pub struct FallbackModel {
     pub api_key_env: Option<String>,
 }
 
-/// Where the web search goes.
+/// Shell command policy.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShellConfig {
@@ -374,23 +374,36 @@ impl Default for ShellConfig {
     }
 }
 
+/// Where the web search goes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SearchConfig {
-    /// A search endpoint that answers with JSON, in the shape SearXNG uses.
-    ///
-    /// Left empty, the assistant asks a public engine that needs no key.
-    /// Pointing this at your own SearXNG keeps the searches on your
-    /// machine and off anybody else's log.
+    /// Which search engine shape to use: "html" for a results page (DuckDuckGo HTML),
+    /// or "json" for a SearXNG-style JSON endpoint.
+    pub engine: Option<String>,
+    /// The search endpoint. Leave unset to use the built-in public HTML engine.
+    /// For a self-hosted SearXNG instance, set this to its /search URL and
+    /// engine = "json".
     pub endpoint: Option<String>,
     /// How many results a search returns.
     pub count: usize,
+    /// User-Agent header sent to the search endpoint.
+    pub user_agent: Option<String>,
+    /// Request timeout in seconds.
+    pub timeout_seconds: u64,
+    /// Maximum response size to read, in bytes.
+    pub max_bytes: usize,
 }
 
 impl Default for SearchConfig {
     fn default() -> Self {
         SearchConfig {
+            engine: None,
             endpoint: None,
             count: 5,
+            user_agent: None,
+            timeout_seconds: 30,
+            max_bytes: 500_000,
         }
     }
 }
@@ -1217,6 +1230,6 @@ pub use crate::mcp::import::{
     discover_mcp_servers, import_mcp_config, import_mcp_servers, load_mcp_config,
     mcp_servers_from_file, mcp_servers_from_path, parse_claude_mcp_config,
     parse_copilot_mcp_config, parse_generic_mcp_config, parse_mcp_config, parse_mcp_config_str,
-    parse_mcp_config_value, parse_opencode_mcp_config, parse_openclaw_mcp_config,
+    parse_mcp_config_value, parse_openclaw_mcp_config, parse_opencode_mcp_config,
     parse_vscode_mcp_config,
 };

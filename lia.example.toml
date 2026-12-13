@@ -297,14 +297,26 @@ capture_timeout_secs = 10
 
 # Where the web search goes.
 [search]
-# A search engine that answers with JSON, in the shape SearXNG uses. Leave
-# this unset to use the built-in engine, which needs no key. Pointing it at
-# your own SearXNG keeps the searches on your machine and off anybody
-# else's log.
+# Which engine shape to use: "html" for a results page, or "json" for a
+# SearXNG-style JSON endpoint. Leave unset to use the built-in HTML engine.
+# engine = "json"
+
+# A search endpoint. Leave unset to use the built-in public engine.
+# For your own SearXNG instance (recommended for reliability/privacy):
+# engine = "json"
 # endpoint = "http://127.0.0.1:8888/search"
 
 # How many results a search returns.
 count = 5
+
+# Request timeout in seconds.
+# timeout_seconds = 30
+
+# Maximum response size to read, in bytes.
+# max_bytes = 500000
+
+# User-Agent header sent to the search endpoint.
+# user_agent = "lia/0.1 (https://github.com/binkapS/lia)"
 
 # MCP servers, by name. Each server's tools are offered as
 # `<server>__<tool>`, so two servers offering a "search" tool do not
