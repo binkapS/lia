@@ -35,6 +35,7 @@ const state = {
     live: false,
     liveShare: "none",
     listening: false,
+    speaking: false,
     mode: null,
     recognition: null,
     speech: null,

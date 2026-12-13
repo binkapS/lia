@@ -34,6 +34,8 @@ pub const CSS: &[(&str, &str)] = &[
         include_str!("../../web/css/responsive.css"),
     ),
     ("nexus.css", include_str!("../../web/css/nexus.css")),
+    ("nexus-dock.css", include_str!("../../web/css/nexus-dock.css")),
+    ("nexus-motion.css", include_str!("../../web/css/nexus-motion.css")),
     ("inbox.css", include_str!("../../web/css/inbox.css")),
 ];
 
@@ -41,14 +43,17 @@ pub const CSS: &[(&str, &str)] = &[
 pub const JS: &[(&str, &str)] = &[
     ("core.js", include_str!("../../web/js/core.js")),
     ("chat.js", include_str!("../../web/js/chat.js")),
+    ("chat-view.js", include_str!("../../web/js/chat-view.js")),
     ("input.js", include_str!("../../web/js/input.js")),
     ("commands.js", include_str!("../../web/js/commands.js")),
+    ("commands-run.js", include_str!("../../web/js/commands-run.js")),
     ("voice.js", include_str!("../../web/js/voice.js")),
     ("media.js", include_str!("../../web/js/media.js")),
     ("send.js", include_str!("../../web/js/send.js")),
     ("markdown.js", include_str!("../../web/js/markdown.js")),
     ("welcome.js", include_str!("../../web/js/welcome.js")),
     ("effects.js", include_str!("../../web/js/effects.js")),
+    ("nexus-monitor.js", include_str!("../../web/js/nexus-monitor.js")),
     ("nexus.js", include_str!("../../web/js/nexus.js")),
     ("boot.js", include_str!("../../web/js/boot.js")),
     ("inbox.js", include_str!("../../web/js/inbox.js")),

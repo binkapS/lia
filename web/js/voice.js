@@ -96,6 +96,32 @@ function speechReady() {
   return phononReady() || serverSpeech() || "speechSynthesis" in window;
 }
 
+function setSpeaking(active) {
+  const on = !!active;
+  state.voice.speaking = on;
+  document.body.classList.toggle("speaking", on);
+  document.body.classList.toggle("voice-speaking", on);
+  if (on) {
+    if (typeof setActivity === "function" && !state.busy) {
+      const mode = el.activity && el.activity.dataset.mode;
+      if (mode !== "error" && mode !== "auth" && mode !== "tool") {
+        setActivity("speaking", "speaking the response", "voice");
+      }
+    }
+  } else {
+    if (typeof setActivity === "function" && el.activity && el.activity.dataset.mode === "speaking") {
+      setActivity("idle", "awaiting directive");
+    }
+  }
+  if (typeof syncVoiceState === "function") syncVoiceState();
+  if (typeof syncCoreState === "function") syncCoreState();
+}
+
+function isCurrentSpeech(speech) {
+  return !!speech && state.voice.speech === speech;
+}
+
+
 function getAudioContext() {
   if (!phononAudioCtx) {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -709,6 +735,7 @@ function takeSpeechBatch(speech) {
    playhead, so the audio still arrives in order, gapless. */
 function dispatchPhononSpeech(speech, text) {
   speech.pending += 1;
+  if (isCurrentSpeech(speech)) setSpeaking(true);
   getOrCreateSpeaker()
     .then((speaker) => {
       if (speech.cancelled || state.voice.speech !== speech) {
@@ -765,6 +792,7 @@ function pumpSpeech(speech) {
   }
 
   speech.speaking = true;
+  if (isCurrentSpeech(speech)) setSpeaking(true);
   const text = speech.queue.shift();
 
   function next() {
@@ -829,6 +857,7 @@ function playServerSpeech(speech, text) {
           () => finish(new Error("the sound could not be played")),
           { once: true }
         );
+        if (isCurrentSpeech(speech)) setSpeaking(true);
         audio.play().catch(finish);
       });
     });
@@ -855,6 +884,9 @@ function browserSpeech(text) {
       done = true;
       resolve();
     }
+    utterance.onstart = () => {
+      if (isCurrentSpeech(state.voice.speech)) setSpeaking(true);
+    };
     utterance.onend = finish;
     utterance.onerror = finish;
     window.speechSynthesis.speak(utterance);
@@ -891,6 +923,7 @@ function completeSpeech(speech) {
   if (state.voice.speech !== speech) return;
   const done = speech.onDone;
   state.voice.speech = null;
+  setSpeaking(false);
   if (done) done();
 }
 
@@ -900,6 +933,7 @@ function finishSpeechStream(resume) {
     if (resume) {
       resumeListeningSoon();
     }
+    setSpeaking(false);
     return;
   }
   flushBullets(speech);
@@ -908,6 +942,9 @@ function finishSpeechStream(resume) {
   speech.onDone = resume ? resumeListeningSoon : null;
   if (!speech.speaking) {
     pumpSpeech(speech);
+  }
+  if (!speech.speaking && !speech.pending && !speech.queue.length && !speech.completionScheduled) {
+    scheduleSpeechCompletion(speech);
   }
 }
 
@@ -964,6 +1001,7 @@ function cancelSpeech() {
       window.speechSynthesis.cancel();
     } catch (_) {}
   }
+  setSpeaking(false);
 }
 
 /* A line the person asked to hear immediately, outside a turn. */

@@ -12,6 +12,8 @@
 <link rel="stylesheet" href="/assets/controls.css">
 <link rel="stylesheet" href="/assets/responsive.css">
 <link rel="stylesheet" href="/assets/nexus.css">
+<link rel="stylesheet" href="/assets/nexus-dock.css">
+<link rel="stylesheet" href="/assets/nexus-motion.css">
 <link rel="stylesheet" href="/assets/inbox.css">
 </head>
 <body>
@@ -177,6 +179,10 @@
           <div class="orb-glyph"></div>
           <div class="orb-word">LIA</div>
         </div>
+        <div class="orb-voice" id="orbVoice" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span><span></span>
+        </div>
       </div>
 
       <div class="core-state" id="orbState">STANDBY</div>
@@ -198,7 +204,9 @@
           </div>
           <div class="activity-text" id="actionText">awaiting directive</div>
         </div>
-        <div class="activity-bars" id="actionBars" aria-hidden="true"></div>
+        <div class="activity-bars" id="actionBars" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span>
+        </div>
         <div class="activity-time">
           <span id="actionTimer">00:00.0</span>
           <small>elapsed</small>
@@ -493,14 +501,17 @@
 
 <script src="/assets/core.js"></script>
 <script src="/assets/chat.js"></script>
+<script src="/assets/chat-view.js"></script>
 <script src="/assets/input.js"></script>
 <script src="/assets/commands.js"></script>
+<script src="/assets/commands-run.js"></script>
 <script src="/assets/voice.js"></script>
 <script src="/assets/media.js"></script>
 <script src="/assets/send.js"></script>
 <script src="/assets/markdown.js"></script>
 <script src="/assets/welcome.js"></script>
 <script src="/assets/effects.js"></script>
+<script src="/assets/nexus-monitor.js"></script>
 <script src="/assets/nexus.js"></script>
 <script src="/assets/inbox.js"></script>
 <script src="/assets/boot.js"></script>
